@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Support Desk · Multi-Agent Customer Support</title>
+  <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}">
+</head>
+<body class="booting">
+  <!-- ===================== AUTH ===================== -->
+  <main id="view-auth" class="auth-screen hidden">
+    <div class="auth-card">
+      <div class="brand auth-brand"><span class="logo" aria-hidden="true">◆</span><span>Support Desk</span></div>
+      <div class="seg auth-tabs" role="tablist">
+        <button class="active" data-auth="login" role="tab">Log in</button>
+        <button data-auth="signup" role="tab">Sign up</button>
+      </div>
+
+      <form id="login-form" class="auth-form">
+        <label>Email<input name="email" type="email" autocomplete="email" required></label>
+        <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+        <p class="form-error hidden" role="alert"></p>
+        <button class="btn primary block" type="submit">Log in</button>
+      </form>
+
+      <form id="signup-form" class="auth-form hidden">
+        <label>Name<input name="name" type="text" autocomplete="name" maxlength="60" required></label>
+        <label>Email<input name="email" type="email" autocomplete="email" required></label>
+        <label>Password<input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
+          <span class="hint">At least 8 characters.</span></label>
+        <p class="form-error hidden" role="alert"></p>
+        <button class="btn primary block" type="submit">Create account</button>
+      </form>
+    </div>
+  </main>
+
+  <!-- ===================== APP ===================== -->
+  <div id="app-shell" class="app-shell hidden">
+    <header class="topbar">
+      <div class="brand">
+        <span class="logo" aria-hidden="true">◆</span>
+        <span>Support Desk</span>
+      </div>
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-view="chat" role="tab">Customer chat</button>
+        <button id="console-tab" class="tab hidden" data-view="console" role="tab">
+          Support console <span id="pending-badge" class="badge hidden">0</span>
+        </button>
+      </nav>
+      <div id="health" class="health" title="System status"></div>
+      <div class="user-menu">
+        <span id="user-name" class="user-name"></span>
+        <span id="user-role" class="pill"></span>
+        <button id="logout" class="btn small">Log out</button>
+      </div>
+    </header>
+
+    <!-- ===================== CHAT VIEW ===================== -->
+    <main id="view-chat" class="view chat-layout">
+      <aside class="sidebar">
+        <button id="new-thread" class="btn primary block">+ New conversation</button>
+        <h3 class="side-title">Conversations</h3>
+        <ul id="thread-list" class="thread-list"></ul>
+      </aside>
+
+      <section class="chat">
+        <div id="messages" class="messages" aria-live="polite"></div>
+
+        <div id="approval-banner" class="approval-banner hidden">
+          <span class="spinner" aria-hidden="true"></span>
+          <div>
+            <strong>Waiting for human review</strong>
+            <div id="approval-text" class="muted"></div>
+          </div>
+        </div>
+
+        <div id="suggestions" class="suggestions"></div>
+
+        <form id="composer" class="composer">
+          <textarea id="input" rows="1" maxlength="2000" placeholder="Ask about an order, a refund, or our policies…" autocomplete="off"></textarea>
+          <button id="send" class="btn primary" type="submit">Send</button>
+        </form>
+      </section>
+
+      <aside class="inspector">
+        <section class="panel">
+          <h3>Memory <span class="muted small">about you, across conversations</span></h3>
+          <dl id="facts" class="facts"></dl>
+        </section>
+        <section class="panel">
+          <h3>Current order</h3>
+          <div id="order-card"></div>
+        </section>
+        <section id="my-orders-panel" class="panel hidden">
+          <h3>Your orders</h3>
+          <ul id="my-orders" class="my-orders"></ul>
+        </section>
+        <section class="panel grow">
+          <h3>Agent trace</h3>
+          <ol id="trace" class="trace"></ol>
+        </section>
+      </aside>
+    </main>
+
+    <!-- ===================== CONSOLE VIEW (support only) ===================== -->
+    <main id="view-console" class="view console-layout hidden">
+      <section class="card span-2">
+        <div class="card-head">
+          <h2>Refund approvals</h2>
+          <div class="seg" id="refund-filter">
+            <button class="active" data-filter="pending">Pending</button>
+            <button data-filter="">All</button>
+          </div>
+        </div>
+        <p class="muted small">Refunds never execute automatically. Approving updates the order record; no money is transferred.</p>
+        <table class="table">
+          <thead><tr><th>Requested</th><th>Order</th><th>Amount</th><th>Conversation</th><th>Status</th><th></th></tr></thead>
+          <tbody id="refund-rows"></tbody>
+        </table>
+      </section>
+
+      <section class="card">
+        <div class="card-head"><h2>Orders</h2></div>
+        <table class="table">
+          <thead><tr><th>Order</th><th>Customer</th><th>Status</th><th class="num">Amount</th></tr></thead>
+          <tbody id="order-rows"></tbody>
+        </table>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Knowledge base</h2>
+          <button id="reindex" class="btn small">Re-index policies</button>
+        </div>
+        <div id="policy-list" class="policies"></div>
+      </section>
+
+      <section class="card span-2">
+        <div class="card-head"><h2>System</h2></div>
+        <dl id="system" class="system"></dl>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+  <script src="{{ url_for('static', path='app.js') }}"></script>
+</body>
+</html>

@@ -221,3 +221,39 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ---------------------------------------------------------------
+# Project-specific
+# ---------------------------------------------------------------
+
+# Secrets / env files (keep an example template committed)
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Editor / IDE (.vscode/settings.json holds SQLTools DB connection details)
+.vscode/
+.idea/
+*.swp
+*~
+
+# SQLTools / ad-hoc SQL scratch sessions
+*.session.sql
+
+# Local databases & dumps
+*.sqlite
+*.sqlite3
+*.db
+*.dump
+
+# Logs
+logs/
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Claude Code local settings
+.claude/settings.local.json
