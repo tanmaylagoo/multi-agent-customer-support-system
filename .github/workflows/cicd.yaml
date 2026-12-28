@@ -1,0 +1,223 @@
+name: Atlas Enterprise AI CI/CD
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - README.md
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: atlas-deployment
+  cancel-in-progress: false
+
+jobs:
+
+  # ==========================================
+  # 1. CONTINUOUS INTEGRATION
+  # ==========================================
+
+  integration:
+    name: Continuous Integration
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install Dependencies
+        run: pip install -r requirements.txt
+
+      - name: Check Python Syntax
+        run: python -m compileall -q app
+
+      - name: Check the App Imports
+        # Imports every module (FastAPI app, agents, services) without connecting to anything.
+        run: python -c "import app.main"
+
+      - name: Check Frontend JavaScript Syntax
+        run: node --check app/static/app.js
+
+  # ==========================================
+  # 2. CONTINUOUS DELIVERY - BUILD AND PUSH ECR
+  # ==========================================
+
+  build-and-push-ecr-image:
+    name: Continuous Delivery
+    needs: integration
+    runs-on: ubuntu-latest
+    environment: production
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and Push Docker Image
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          ECR_REPOSITORY: ${{ secrets.ECR_REPOSITORY_NAME }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          test -n "$ECR_REGISTRY"
+          test -n "$ECR_REPOSITORY"
+
+          IMAGE="$ECR_REGISTRY/$ECR_REPOSITORY"
+
+          echo "Building Docker image..."
+          docker build -t "$IMAGE:$IMAGE_TAG" -t "$IMAGE:latest" .
+
+          echo "Pushing image to Amazon ECR..."
+          docker push "$IMAGE:$IMAGE_TAG"
+          docker push "$IMAGE:latest"
+
+          echo "Docker image pushed successfully"
+
+  # ==========================================
+  # 3. CONTINUOUS DEPLOYMENT - EC2
+  # ==========================================
+
+  continuous-deployment:
+    name: Continuous Deployment
+    needs: build-and-push-ecr-image
+
+    runs-on: [self-hosted, linux, x64, atlas-ec2]
+    environment: production
+
+    steps:
+
+      # ----------------------------------------
+      # AWS AUTHENTICATION
+      # ----------------------------------------
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # ----------------------------------------
+      # PULL IMAGE
+      # ----------------------------------------
+
+      - name: Pull Docker Image
+        id: image
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          ECR_REPOSITORY: ${{ secrets.ECR_REPOSITORY_NAME }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          IMAGE="$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+          docker pull "$IMAGE"
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+
+      # ----------------------------------------
+      # START NEW CONTAINER WITH GITHUB SECRETS
+      # ----------------------------------------
+
+      - name: Start New Container
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+
+          # Required
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          PINECONE_API_KEY: ${{ secrets.PINECONE_API_KEY }}
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          SUPPORT_EMAIL: ${{ secrets.SUPPORT_EMAIL }}
+          SUPPORT_PASSWORD: ${{ secrets.SUPPORT_PASSWORD }}
+
+          # Optional: the app's defaults are used when these are not set
+          LLM_PROVIDER: ${{ secrets.LLM_PROVIDER }}
+          PINECONE_INDEX_NAME: ${{ secrets.PINECONE_INDEX_NAME }}
+          PINECONE_CLOUD: ${{ secrets.PINECONE_CLOUD }}
+          PINECONE_REGION: ${{ secrets.PINECONE_REGION }}
+          ENABLE_NEMO: ${{ secrets.ENABLE_NEMO }}
+          COOKIE_SECURE: ${{ secrets.COOKIE_SECURE }}
+          RIUS_API_KEY: ${{ secrets.RIUS_API_KEY }}
+          RIUS_SERVICE_NAME: ${{ secrets.RIUS_SERVICE_NAME }}
+          RIUS_CAPTURE_CONTENT: ${{ secrets.RIUS_CAPTURE_CONTENT }}
+
+        run: |
+          set -euo pipefail
+
+          for name in DATABASE_URL PINECONE_API_KEY GOOGLE_API_KEY SUPPORT_EMAIL SUPPORT_PASSWORD; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Missing environment secret: $name"
+              exit 1
+            fi
+          done
+
+          # Pass only settings that have a value, so unset optional ones keep the app's defaults.
+          ENV_FILE=$(mktemp)
+          chmod 600 "$ENV_FILE"
+          trap 'rm -f "$ENV_FILE"' EXIT
+          for name in DATABASE_URL PINECONE_API_KEY GOOGLE_API_KEY SUPPORT_EMAIL SUPPORT_PASSWORD \
+                      LLM_PROVIDER PINECONE_INDEX_NAME PINECONE_CLOUD PINECONE_REGION ENABLE_NEMO \
+                      COOKIE_SECURE RIUS_API_KEY RIUS_SERVICE_NAME RIUS_CAPTURE_CONTENT; do
+            if [ -n "${!name:-}" ]; then
+              printf '%s=%s\n' "$name" "${!name}" >> "$ENV_FILE"
+            fi
+          done
+
+          docker rm -f atlas-enterprise-ai || true
+
+          docker run -d \
+            --name atlas-enterprise-ai \
+            --restart unless-stopped \
+            --env-file "$ENV_FILE" \
+            -p 8000:8000 \
+            "$IMAGE"
+
+      # ----------------------------------------
+      # VERIFY DEPLOYMENT
+      # ----------------------------------------
+
+      - name: Verify Deployment
+        run: |
+          set -euo pipefail
+
+          # Startup creates tables, seeds data and loads NeMo Guardrails, so allow up to ~2 minutes.
+          if ! curl --fail --silent --show-error \
+            --retry 24 --retry-delay 5 --retry-connrefused --retry-all-errors \
+            http://127.0.0.1:8000/ > /dev/null; then
+            echo "::error::The app did not come up"
+            docker logs --tail 100 atlas-enterprise-ai
+            exit 1
+          fi
+
+          echo "Atlas Enterprise AI deployed successfully"
+
+      # ----------------------------------------
+      # CLEANUP
+      # ----------------------------------------
+
+      - name: Clean Unused Docker Images
+        run: docker image prune -af --filter "until=24h"
