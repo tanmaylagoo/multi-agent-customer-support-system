@@ -65,6 +65,7 @@ flowchart LR
 | Guardrails | NVIDIA NeMo Guardrails plus a local pattern screen |
 | API and web | FastAPI, Jinja2, vanilla JavaScript and CSS |
 | Tracing | Rius by GlassFlow (optional) |
+| Deployment | Docker, GitHub Actions, Amazon ECR, Amazon EC2 |
 
 ## Project structure
 
@@ -87,6 +88,10 @@ data/
   orders.json           10 sample orders (seeded into PostgreSQL)
   policies.json         8 sample policies (seeded into PostgreSQL and Pinecone)
 rails/                  NeMo Guardrails config and Colang flow
+Dockerfile              Production image (Python 3.12 slim, non-root user)
+.github/workflows/
+  cicd.yaml             Test → build and push to ECR → deploy on EC2
+.env.example            Every setting, with empty values
 ```
 
 ## Getting started
@@ -181,6 +186,76 @@ All endpoints except signup and login need a session cookie. Console endpoints n
 | GET | `/api/refunds?decision=pending` | Support | Refund requests |
 | POST | `/api/refunds/{id}/decision` | Support | `{approved}` records the decision and resumes the paused run |
 | POST | `/api/admin/reindex` | Support | Re-index the policies into Pinecone |
+
+## Deployment
+
+The app ships as a Docker image. GitHub Actions builds it, pushes it to Amazon ECR, and runs it on an
+EC2 instance.
+
+### Run with Docker locally
+
+```bash
+docker build -t support-desk .
+docker run --env-file .env -p 8000:8000 support-desk
+```
+
+`.dockerignore` keeps `.env` out of the image. Settings are passed in when the container starts.
+
+### CI/CD pipeline
+
+Every push to `main` (except README-only changes) runs [`.github/workflows/cicd.yaml`](.github/workflows/cicd.yaml).
+It can also be started by hand from the **Actions** tab (**Run workflow**).
+
+```mermaid
+flowchart LR
+    P[Push to main] --> CI[Continuous Integration<br/>install, syntax, import check, JS check]
+    CI --> CD1[Continuous Delivery<br/>build image, push to ECR]
+    CD1 --> CD2[Continuous Deployment<br/>self-hosted runner on EC2:<br/>pull image, restart container, health check]
+```
+
+| Job | Runs on | What it does |
+| --- | --- | --- |
+| Continuous Integration | GitHub-hosted | Installs `requirements.txt`, compiles `app/`, imports `app.main`, checks `app.js` |
+| Continuous Delivery | GitHub-hosted | Builds the image and pushes it to ECR, tagged with the commit SHA and `latest` |
+| Continuous Deployment | Self-hosted runner on EC2 (label `atlas-ec2`) | Pulls the image, replaces the `atlas-enterprise-ai` container, and waits until the app answers on port 8000 |
+
+### One-time AWS setup
+
+1. **ECR:** create a private repository (for example `atlas-enterprise-ai`) in the same region as the EC2
+   instance. A lifecycle rule that keeps the last 5 images stops old images piling up.
+2. **IAM:** create a user for GitHub with the `AmazonEC2ContainerRegistryPowerUser` policy and an access key.
+3. **EC2** (Ubuntu; a `t3.micro` with 2 GB swap is enough):
+   - Install Docker and add the user to the `docker` group.
+   - Install a GitHub self-hosted runner (**Settings → Actions → Runners → New self-hosted runner**),
+     give it the label `atlas-ec2`, and run it as a service with `sudo ./svc.sh install && sudo ./svc.sh start`.
+   - In the security group, allow inbound TCP **8000** for the website. For SSH, allow only your own IP and the
+     EC2 Instance Connect prefix list for your region.
+   - Optional: attach an **Elastic IP** so the address stays the same after the instance is stopped and started.
+
+### GitHub secrets
+
+Add these as **environment secrets** in **Settings → Environments → production**. Enter values without quotes.
+
+| Secret | Required | Value |
+| --- | --- | --- |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | Yes | The IAM user's access key (used for ECR only) |
+| `AWS_REGION` | Yes | Region of the ECR repository and EC2 instance, e.g. `ap-south-1` |
+| `ECR_REPOSITORY_NAME` | Yes | e.g. `atlas-enterprise-ai` |
+| `DATABASE_URL`, `PINECONE_API_KEY`, `GOOGLE_API_KEY` | Yes | Same as in `.env` |
+| `SUPPORT_EMAIL`, `SUPPORT_PASSWORD` | Yes | The support agent login |
+| `LLM_PROVIDER`, `PINECONE_INDEX_NAME`, `PINECONE_CLOUD`, `PINECONE_REGION`, `ENABLE_NEMO`, `COOKIE_SECURE`, `RIUS_API_KEY`, `RIUS_SERVICE_NAME`, `RIUS_CAPTURE_CONTENT` | No | Unset ones keep the app's defaults |
+
+The deploy job checks the required secrets before it touches the running container.
+
+### After deploying
+
+- Open `http://<EC2 public IP>:8000`.
+- On the instance, `docker ps` shows the container and `docker logs -f atlas-enterprise-ai` shows its logs.
+- To roll back, re-run an earlier successful workflow run from the **Actions** tab; it redeploys that commit's image.
+
+**Public repositories with a self-hosted runner:** in **Settings → Actions → General**, set fork pull request
+workflows to **Require approval for all external contributors**, so code from a stranger's pull request
+cannot run on your server.
 
 ## Security
 
